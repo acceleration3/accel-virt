@@ -1,3 +1,6 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
@@ -52,7 +55,13 @@ struct Options {
     int pool_buffers = 3;
     double min_update_ms = -1.0;
     const wchar_t *thumbs = nullptr;
+    // How many captured frames are read back and checked; every_frame reads back each one, which is also the load
+    // of a capture client that copies every frame to the CPU.
+    int check_frames = 3;
+    bool per_second = false;
 };
+
+constexpr int every_frame = -1;
 
 class Marker {
 public:
@@ -469,10 +478,20 @@ bool capture(IGraphicsCaptureItem *item, Device &device, const Options &options,
     long long last = 0;
     unsigned frames = 0, checked = 0, held = 0, next_step = 0, repeated = 0, skipped = 0;
     int last_step = -1;
+    int second = 0;
+    unsigned frames_at_second = 0;
+    LONG painted_at_second = painted_at_start;
     for (;;) {
         QueryPerformanceCounter(&now);
         const double ms = 1000.0 * (now.QuadPart - start.QuadPart) / frequency.QuadPart;
         if (ms > options.seconds * 1000) break;
+        if (options.per_second && ms >= 1000.0 * (second + 1)) {
+            const LONG painted = window ? window->painted() : 0;
+            second++;
+            LOG("second %d painted %ld captured %u\n", second, painted - painted_at_second, frames - frames_at_second);
+            painted_at_second = painted;
+            frames_at_second = frames;
+        }
         IDirect3D11CaptureFrame *frame = nullptr;
         HRESULT hr = pool->TryGetNextFrame(&frame);
         if (FAILED(hr)) {
@@ -504,7 +523,7 @@ bool capture(IGraphicsCaptureItem *item, Device &device, const Options &options,
             unsigned char thumb[FrameReader::thumb_width * FrameReader::thumb_height];
             if (reader.thumbnail(frame, thumb)) std::fwrite(thumb, sizeof thumb, 1, thumbs);
         }
-        if (checked < 3) {
+        if (options.check_frames == every_frame || checked < (unsigned)options.check_frames) {
             checked++;
             held += reader.holds_content(frame, window) ? 1 : 0;
         }
@@ -544,7 +563,7 @@ bool capture(IGraphicsCaptureItem *item, Device &device, const Options &options,
     release(session);
     release(pool);
     release(pools);
-    return frames > 0 && checked > 0 && held == checked;
+    return frames > 0 && (options.check_frames == 0 || checked > 0) && held == checked;
 }
 
 HWND titled_window = nullptr;
@@ -649,6 +668,12 @@ bool parse(int argc, wchar_t **argv, Options &options, const wchar_t *&path)
         else if (!wcscmp(argument, L"--min-update-ms") && valued) options.min_update_ms = _wtof(argv[++i]);
         else if (!wcscmp(argument, L"--out") && valued) path = argv[++i];
         else if (!wcscmp(argument, L"--thumbs") && valued) options.thumbs = argv[++i];
+        else if (!wcscmp(argument, L"--check-frames") && valued) {
+            const wchar_t *count = argv[++i];
+            options.check_frames = !wcscmp(count, L"all") ? every_frame : _wtoi(count);
+            if (options.check_frames < 0 && wcscmp(count, L"all")) return false;
+        }
+        else if (!wcscmp(argument, L"--per-second")) options.per_second = true;
         else if (argument[0] != L'-') options.mode = argument;
         else return false;
     }
@@ -659,12 +684,15 @@ bool parse(int argc, wchar_t **argv, Options &options, const wchar_t *&path)
 
 int wmain(int argc, wchar_t **argv)
 {
+    // Without it, Windows scales the window's coordinates on a scaled display and the client offset the step reader
+    // uses points outside the captured texture.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Options options;
     const wchar_t *path = nullptr;
     if (!parse(argc, argv, options, path)) {
         std::fprintf(stderr, "usage: wgc_probe <window|monitor|window-d3d|monitor-d3d|title:TEXT|screen> [--seconds S] "
                              "[--render-ms M] [--swap-buffers N] [--pool-buffers N] [--sync-interval N] [--min-update-ms M] [--out FILE] "
-                             "[--thumbs FILE]\n");
+                             "[--thumbs FILE] [--check-frames N|all] [--per-second]\n");
         return 2;
     }
     if (path) {
