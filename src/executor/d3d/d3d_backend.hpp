@@ -13,6 +13,7 @@
 #include "executor/d3d/guest_devices.hpp"
 #include "executor/d3d/leased_objects.hpp"
 #include "executor/d3d/queue_drain.hpp"
+#include "executor/d3d/readback_stagings.hpp"
 #include "executor/d3d/watched_blocks.hpp"
 #include "executor/gpu_work_window.hpp"
 #include "executor/guest_region.hpp"
@@ -289,6 +290,7 @@ private:
     D3dObjectTable          objects_;
     FlipChains              flip_chains_;
     D3dRefusedCreates       refused_creates_;
+    ReadbackStagings        stagings_;
     LeasedObjects           leased_;
     GuestBytes              guest_;
     GuestRegion             region_;

@@ -126,7 +126,7 @@ D3dObjectKind D3dBackend::shader_kind(uint32_t stage) const
 D3dBackend::D3dBackend(ExecutorLog &log)
     : d3dproto::ServerDispatch(guest_), device11_(nullptr), surfaces_(nullptr), shares_(nullptr), wake_(), fence_wake_(), clock_(), admitted_(false), held_(false), heap_(),
       blocks_(heap_), remade_(blocks_, Pool::paged), states_(blocks_),
-      lines_(log.d3d11()), refusal_(lines_), arena_(nullptr), objects_(blocks_), refused_creates_(blocks_), leased_(blocks_), guest_(),
+      lines_(log.d3d11()), refusal_(lines_), arena_(nullptr), objects_(blocks_), refused_creates_(blocks_), stagings_(), leased_(blocks_), guest_(),
       region_(guest_, lines_), imports_(nullptr), slices_(blocks_, lines_), d3d12_(guest_, objects_, leased_, wake_, fence_wake_, blocks_, log.d3d12()),
       d3d9_(guest_, objects_, leased_, blocks_, slices_, fence_wake_, log.d3d9()), tiles_(objects_),
       published_(blocks_, guest_), progress11_(fence_wake_), constants_(blocks_),
@@ -182,6 +182,7 @@ void D3dBackend::use_host_ram(ByteLedger *ledger, uint64_t limit)
 {
     AV_SCOPE("D3dBackend::use_host_ram");
     heap_.bind(ledger, limit);
+    stagings_.charge_to(ledger);
 }
 
 void D3dBackend::lease_from(SessionLease *lease)
@@ -207,6 +208,7 @@ void D3dBackend::shut_down()
         published_.unbind();
         constants_.close();
         objects_.release_all();
+        stagings_.clear();
         refused_creates_.clear();
         if (slices_.count() != 0u && !drained_) device11_->vulkan().idle();
         slices_.destroy_all();
@@ -2322,7 +2324,18 @@ bool D3dBackend::read_packed(uint32_t resource, uint32_t subresource, uint64_t o
     constants_.release(device11_->context(), states_.selected_id(), resource, static_cast<ID3D11Buffer *>(found));
     uint32_t width = 0u, height = 0u, depth = 0u, format = 0u;
     if (!extent_of(found, subresource, width, height, depth, format)) return false;
-    ID3D11Resource *const staging = staging_for(found, subresource, width, height, depth, format);
+    D3D11_RESOURCE_DIMENSION dimension = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    found->GetType(&dimension);
+    const DxgiFormatLayout shaped(format);
+    const ReadbackShape    shape(static_cast<uint32_t>(dimension), width, height, depth, format,
+                                 static_cast<uint64_t>(shaped.copied_row_bytes(width)) * shaped.rows(height) * depth);
+    ID3D11Resource *staging = static_cast<ID3D11Resource *>(stagings_.take(shape));
+    if (staging == nullptr) staging = staging_for(found, subresource, width, height, depth, format);
+    if (staging == nullptr && stagings_.kept() != 0u) {
+        // The kept copies hold memory the session's budget counts: give it back before refusing the read.
+        stagings_.clear();
+        staging = staging_for(found, subresource, width, height, depth, format);
+    }
     if (staging == nullptr) return true;
     device11_->context()->CopySubresourceRegion(staging, 0u, 0u, 0u, 0u, found, subresource, nullptr);
     await_gpu_unlocked();
@@ -2358,7 +2371,7 @@ bool D3dBackend::read_packed(uint32_t resource, uint32_t subresource, uint64_t o
     data_size = end > offset ? end - offset : 0u;
     hresult = static_cast<uint32_t>(S_OK);
     context->Unmap(staging, 0u);
-    staging->Release();
+    stagings_.keep(shape, staging);
     row_pitch = row;
     depth_pitch = row * rows;
     return true;
