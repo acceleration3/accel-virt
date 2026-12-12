@@ -176,12 +176,6 @@ Status KernelLane::release(const uint8_t *record, uint32_t size)
     return Status::invalid_state;
 }
 
-HANDLE KernelLane::context() const
-{
-    AV_SCOPE("KernelLane::context");
-    return context_;
-}
-
 void KernelLane::waited_long()
 {
     AV_SCOPE("KernelLane::waited_long");

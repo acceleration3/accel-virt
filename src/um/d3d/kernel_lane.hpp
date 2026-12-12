@@ -39,7 +39,6 @@ public:
 
     [[nodiscard]] bool open();
     bool               opened() const;
-    HANDLE             context() const;
     D3dCommandStream  &stream();
     bool               ran(uint64_t fence) const override;
     void               publish(uint64_t fence) override;

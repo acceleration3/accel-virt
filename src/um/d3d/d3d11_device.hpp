@@ -166,7 +166,6 @@ private:
     bool    flips(const ResourceRecord &source) const;
     HRESULT show_flip(const ResourceRecord &source, uint32_t subresource);
     bool    flushed_writing(const ResourceRecord &source);
-    uint32_t working_contexts(HANDLE (&contexts)[2]) const;
     HRESULT stage_plane(ResourceRecord &source, uint32_t subresource);
     template <typename Plane>
     HRESULT stage_planes(const Plane *planes, UINT count, D3DKMT_HANDLE *allocations, bool &flipped);
